@@ -1,3 +1,10 @@
+/*
+  Asistente de estacionamiento.
+  Mide con el HC-SR04, muestra la distancia en la OLED
+  y hace sonar el buzzer segun la zona.
+  Cada 500 ms manda una linea JSON por el USB.
+*/
+
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -14,21 +21,25 @@ void leerComandosSerial();
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 
+// Trig en el pin 9, echo en el 10, buzzer en el 8
 const int PIN_TRIG = 9;
 const int PIN_ECHO = 10;
 const int PIN_BUZZER = 8;
 
+// Cada cuanto mide, manda el JSON y cambia el pitido
 const unsigned long INTERVALO_MEDICION_MS = 200;
 const unsigned long INTERVALO_ENVIO_MS = 500;
 const unsigned long PITIDO_LENTO_MS = 250;
 const unsigned long PITIDO_RAPIDO_MS = 80;
 const unsigned long TIMEOUT_ECO_US = 30000;
 
+// Limites de cada zona, en centimetros
 const int CM_CRITICA = 5;
 const int CM_CERCA = 15;
 const int CM_PRECAUCION = 30;
 const int CM_MAX_VALIDA = 400;
 
+// Memoria fija de la pantalla de 128 x 64
 uint8_t pantallaBuffer[SCREEN_WIDTH * SCREEN_HEIGHT / 8];
 
 class PantallaFija : public Adafruit_SSD1306 {
@@ -40,17 +51,20 @@ public:
 
 PantallaFija display;
 
+// Ultima distancia, la zona y si el buzzer esta callado
 int distanciaCm = 0;
 const char* nivel = "libre";
 bool silenciado = false;
 bool buzzerSonando = false;
 bool pantallaOk = false;
 
+// Marcas de tiempo para no frenar el loop con delay
 unsigned long marcaMedicion = 0;
 unsigned long marcaEnvio = 0;
 unsigned long marcaPitido = 0;
 bool fasePitidoEncendida = false;
 
+// Texto que llega de la pagina: SILENCIAR o ACTIVAR
 char lineaSerial[33];
 byte largoLinea = 0;
 
@@ -60,9 +74,11 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
 
+  // 9600, el mismo valor que usa panel.py
   Serial.begin(9600);
   delay(500);
 
+  // Si la OLED no arranca, el sensor y el buzzer siguen
   pantallaOk = iniciarPantalla();
   if (!pantallaOk) {
     Serial.println("Fallo al iniciar OLED");
@@ -86,6 +102,7 @@ void loop() {
 
   leerComandosSerial();
 
+  // Mide, clasifica y dibuja cada 200 ms
   if (ahora - marcaMedicion >= INTERVALO_MEDICION_MS) {
     marcaMedicion = ahora;
     distanciaCm = medirDistancia();
@@ -95,16 +112,19 @@ void loop() {
 
   actualizarBuzzer(ahora);
 
+  // Manda el JSON cada 500 ms
   if (ahora - marcaEnvio >= INTERVALO_ENVIO_MS) {
     marcaEnvio = ahora;
     enviarTelemetria();
   }
 }
 
+// Arranca la OLED en la direccion 0x3C
 bool iniciarPantalla() {
   return display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
 }
 
+// Pulso de 10 microsegundos. Si no hay eco, devuelve 0
 int medirDistancia() {
   digitalWrite(PIN_TRIG, LOW);
   delayMicroseconds(2);
@@ -121,6 +141,7 @@ int medirDistancia() {
   return cm;
 }
 
+// Hasta 5 critica, hasta 15 cerca, hasta 30 precaucion, el resto libre
 const char* clasificarNivel(int cm) {
   if (cm <= 0 || cm > CM_MAX_VALIDA) {
     return "sin_lectura";
@@ -137,6 +158,7 @@ const char* clasificarNivel(int cm) {
   return "libre";
 }
 
+// Escribe los centimetros y el texto de la zona
 void actualizarPantalla() {
   if (!pantallaOk) {
     return;
@@ -172,6 +194,12 @@ void actualizarPantalla() {
   display.display();
 }
 
+/*
+  Critica: sonido continuo.
+  Cerca: pitidos rapidos.
+  Precaucion: pitidos lentos.
+  Silencio o camino libre: buzzer apagado.
+*/
 void actualizarBuzzer(unsigned long ahora) {
   bool zonaEnAlerta = strcmp(nivel, "critica") == 0 ||
                       strcmp(nivel, "cerca") == 0 ||
@@ -200,6 +228,7 @@ void actualizarBuzzer(unsigned long ahora) {
   }
 }
 
+// Arma la linea JSON y la manda por el cable USB
 void enviarTelemetria() {
   char trama[96];
   snprintf(
@@ -214,6 +243,7 @@ void enviarTelemetria() {
   Serial.println(trama);
 }
 
+// Lee letra por letra hasta el enter
 void leerComandosSerial() {
   while (Serial.available() > 0) {
     char caracter = Serial.read();
@@ -230,6 +260,7 @@ void leerComandosSerial() {
   }
 }
 
+// Pasa el texto a mayuscula y aplica SILENCIAR o ACTIVAR
 void procesarComando(char *comando) {
   for (byte i = 0; comando[i] != '\0'; i++) {
     if (comando[i] >= 'a' && comando[i] <= 'z') {
